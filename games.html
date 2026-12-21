@@ -578,7 +578,7 @@ if (
      const username = document.getElementById("accountUsername").value.trim();
      const password = document.getElementById("accountPassword").value;
      if (!/^[a-zA-Z0-9_]{3,24}$/.test(username)) {
-         accountNotice("Логин: 3–24 символа, латиница, цифры и _.");
+         accountNotice("Логин: 3–20 символов, латиница, цифры и _.");
          return null;
      }
      if (password.length < 8 || password.length > 128) {
@@ -588,20 +588,39 @@ if (
      return { username: username.toLowerCase(), password };
  }
 
+ async function kotostAuth(action, credentials) {
+     const response = await fetch(SUPABASE_URL + "/functions/v1/kotost-auth", {
+         method: "POST",
+         headers: { "Content-Type": "application/json", "apikey": SUPABASE_KEY },
+         body: JSON.stringify({ action, username: credentials.username, password: credentials.password })
+     });
+     const result = await response.json().catch(() => ({}));
+     if (!response.ok || result.error) throw new Error(result.error || "Ошибка Котость ID");
+     if (!result.access_token || !result.refresh_token) throw new Error("Котость ID не вернул сессию");
+     const { data, error } = await db.auth.setSession({
+         access_token: result.access_token,
+         refresh_token: result.refresh_token
+     });
+     if (error || !data.user) throw new Error(error?.message || "Не удалось сохранить вход");
+     return data.user;
+ }
+
  async function enterKotostAccount(user) {
      currentUser = user;
-     const { data, error } = await db.from("profiles").select("*").eq("id", user.id).maybeSingle();
-     if (error) { accountNotice("Ошибка загрузки профиля: " + error.message); return; }
-     accountProfile = data;
-     if (!data) {
-         const username = String(user.user_metadata?.username || "").toLowerCase();
-         const result = await db.from("profiles").insert({
-             id: user.id, username, display_name: username
-         }).select().single();
-         if (result.error) { accountNotice("Ошибка создания профиля: " + result.error.message); return; }
-         accountProfile = result.data;
+     const username = String(user.user_metadata?.username || user.email?.split("@")[0] || "user").toLowerCase();
+     const { data, error } = await db.from("kotoplay_player_profiles")
+         .select("*").eq("user_id", user.id).maybeSingle();
+     if (error) { accountNotice("Ошибка загрузки профиля игры: " + error.message); return; }
+     if (data) {
+         accountProfile = data;
+     } else {
+         const { data: created, error: createError } = await db.from("kotoplay_player_profiles")
+             .insert({ user_id: user.id, nickname: username })
+             .select().single();
+         if (createError) { accountNotice("Ошибка создания профиля игры: " + createError.message); return; }
+         accountProfile = created;
      }
-     nickname = accountProfile.display_name || accountProfile.username;
+     nickname = accountProfile.nickname || username;
      gender = accountProfile.gender || "Он";
      playerColor = accountProfile.player_color || "#ff963f";
      localStorage.setItem("kplay_nickname", nickname);
@@ -612,7 +631,7 @@ if (
      document.querySelectorAll(".color-choice").forEach(button => {
          button.classList.toggle("selected", button.dataset.color === playerColor);
      });
-     document.getElementById("accountLabel").textContent = "Котость ID: @" + accountProfile.username;
+     document.getElementById("accountLabel").textContent = "Котость ID: @" + username;
      accountScreen.classList.add("hidden");
      lobbyScreen.classList.remove("hidden");
      accountNotice("");
@@ -622,29 +641,25 @@ if (
  document.getElementById("accountRegister").onclick = async () => {
      const credentials = accountCredentials();
      if (!credentials || !db) return;
-     accountNotice("Создаём аккаунт...");
-     const { data, error } = await db.auth.signUp({
-         email: accountEmail(credentials.username),
-         password: credentials.password,
-         options: { data: { username: credentials.username } }
-     });
-     if (error) { accountNotice("Ошибка регистрации: " + error.message); return; }
-     if (!data.session || !data.user) {
-         accountNotice("Аккаунт создан, но сессия не выдана. Проверь Confirm email в Supabase.");
-         return;
+     accountNotice("Создаём аккаунт Котость ID...");
+     try {
+         const user = await kotostAuth("register", credentials);
+         await enterKotostAccount(user);
+     } catch (error) {
+         accountNotice("Ошибка регистрации: " + error.message);
      }
-     await enterKotostAccount(data.user);
  };
 
  document.getElementById("accountLogin").onclick = async () => {
      const credentials = accountCredentials();
      if (!credentials || !db) return;
-     accountNotice("Входим...");
-     const { data, error } = await db.auth.signInWithPassword({
-         email: accountEmail(credentials.username), password: credentials.password
-     });
-     if (error || !data.user) { accountNotice("Неверный логин или пароль."); return; }
-     await enterKotostAccount(data.user);
+     accountNotice("Входим через Котость ID...");
+     try {
+         const user = await kotostAuth("login", credentials);
+         await enterKotostAccount(user);
+     } catch (error) {
+         accountNotice(error.message || "Неверный логин или пароль.");
+     }
  };
 
  document.getElementById("accountLogout").onclick = async () => {
@@ -660,7 +675,7 @@ if (
      const { data } = await db.auth.getSession();
      if (data.session?.user) await enterKotostAccount(data.session.user);
  }
- restoreKotostSession();
+
 
 // ==========================================
 // НАЗВАНИЯ ИГР
@@ -720,7 +735,7 @@ function saveProfile() {
     localStorage.setItem("kplay_nickname", nickname);
     localStorage.setItem("kplay_gender", gender);
     localStorage.setItem("kplay_color", playerColor);
-    if (db && currentUser) db.from("profiles").update({ display_name: nickname, gender, player_color: playerColor }).eq("id", currentUser.id).then(({ error }) => { if (error) console.error(error); });
+    if (db && currentUser) db.from("kotoplay_player_profiles").update({ nickname, gender, player_color: playerColor, updated_at: new Date().toISOString() }).eq("user_id", currentUser.id).then(({ error }) => { if (error) console.error(error); });
 
     document.getElementById("profileMessage").textContent =
         " ✓ Сохранено!";
@@ -1017,7 +1032,6 @@ if (db) {
 // ЭКРАНЫ
 // ==========================================
 
-const lobbyScreen = document.getElementById("lobbyScreen");
 const gameScreen = document.getElementById("gameScreen");
 const gameArea = document.getElementById("gameArea");
 
