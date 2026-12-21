@@ -431,9 +431,21 @@ footer {
 </header>
 
 <main>
-    <section id="lobbyScreen">
+
+    <section id="accountScreen" class="panel">
+        <h2>🐾 Котость ID</h2>
+        <p class="muted">Единый аккаунт для KotoPlay и других проектов Котость.</p>
+        <label for="accountUsername">Логин</label>
+        <input id="accountUsername" maxlength="24" autocomplete="username" placeholder="Например, kotost_user">
+        <label for="accountPassword">Пароль</label>
+        <input id="accountPassword" type="password" autocomplete="current-password" placeholder="Не менее 8 символов">
+        <button id="accountLogin">Войти</button>
+        <button class="secondary" id="accountRegister">Регистрация</button>
+        <p id="accountMessage" class="muted" role="status"></p>
+    </section>
+    <section id="lobbyScreen" class="hidden">
         <h1>🎮 Мини онлайн игры</h1>
-        <p class="muted">Создавай комнаты, приглашай игроков и играй!</p>
+        <p class="muted">Создавай комнаты, приглашай игроков и играй!</p><div class="game-top"><span id="accountLabel" class="status online"></span><button class="secondary" id="accountLogout">Выйти</button></div>
 
         <div class="panel">
             <h2>👤 Твой профиль</h2>
@@ -534,10 +546,12 @@ footer {
 // SUPABASE
 // ==========================================
 
-const SUPABASE_URL = "https://wrziasmcufzmwjlnlnbs.supabase.co";
+const SUPABASE_URL = "https://mrxxueoqdrqtbslrsbjw.supabase.co";
 const SUPABASE_KEY = "sb_publishable_vflNoh6aWpx0o90JzlDBLg_gxijRwS5";
 
 let db = null;
+let currentUser = null;
+let accountProfile = null;
 
 if (
     window.supabase &&
@@ -548,6 +562,105 @@ if (
         SUPABASE_KEY
     );
 }
+
+
+ // ==========================================
+ // КОТОСТЬ ID
+ // ==========================================
+ const accountScreen = document.getElementById("accountScreen");
+ const lobbyScreen = document.getElementById("lobbyScreen");
+ const accountMessage = document.getElementById("accountMessage");
+ const accountEmail = username => username.trim().toLowerCase() + "@accounts.kotost.invalid";
+
+ function accountNotice(text) { accountMessage.textContent = text; }
+
+ function accountCredentials() {
+     const username = document.getElementById("accountUsername").value.trim();
+     const password = document.getElementById("accountPassword").value;
+     if (!/^[a-zA-Z0-9_]{3,24}$/.test(username)) {
+         accountNotice("Логин: 3–24 символа, латиница, цифры и _.");
+         return null;
+     }
+     if (password.length < 8 || password.length > 128) {
+         accountNotice("Пароль должен содержать от 8 до 128 символов.");
+         return null;
+     }
+     return { username: username.toLowerCase(), password };
+ }
+
+ async function enterKotostAccount(user) {
+     currentUser = user;
+     const { data, error } = await db.from("profiles").select("*").eq("id", user.id).maybeSingle();
+     if (error) { accountNotice("Ошибка загрузки профиля: " + error.message); return; }
+     accountProfile = data;
+     if (!data) {
+         const username = String(user.user_metadata?.username || "").toLowerCase();
+         const result = await db.from("profiles").insert({
+             id: user.id, username, display_name: username
+         }).select().single();
+         if (result.error) { accountNotice("Ошибка создания профиля: " + result.error.message); return; }
+         accountProfile = result.data;
+     }
+     nickname = accountProfile.display_name || accountProfile.username;
+     gender = accountProfile.gender || "Он";
+     playerColor = accountProfile.player_color || "#ff963f";
+     localStorage.setItem("kplay_nickname", nickname);
+     localStorage.setItem("kplay_gender", gender);
+     localStorage.setItem("kplay_color", playerColor);
+     nicknameInput.value = nickname;
+     genderInput.value = gender;
+     document.querySelectorAll(".color-choice").forEach(button => {
+         button.classList.toggle("selected", button.dataset.color === playerColor);
+     });
+     document.getElementById("accountLabel").textContent = "Котость ID: @" + accountProfile.username;
+     accountScreen.classList.add("hidden");
+     lobbyScreen.classList.remove("hidden");
+     accountNotice("");
+     await loadRooms();
+ }
+
+ document.getElementById("accountRegister").onclick = async () => {
+     const credentials = accountCredentials();
+     if (!credentials || !db) return;
+     accountNotice("Создаём аккаунт...");
+     const { data, error } = await db.auth.signUp({
+         email: accountEmail(credentials.username),
+         password: credentials.password,
+         options: { data: { username: credentials.username } }
+     });
+     if (error) { accountNotice("Ошибка регистрации: " + error.message); return; }
+     if (!data.session || !data.user) {
+         accountNotice("Аккаунт создан, но сессия не выдана. Проверь Confirm email в Supabase.");
+         return;
+     }
+     await enterKotostAccount(data.user);
+ };
+
+ document.getElementById("accountLogin").onclick = async () => {
+     const credentials = accountCredentials();
+     if (!credentials || !db) return;
+     accountNotice("Входим...");
+     const { data, error } = await db.auth.signInWithPassword({
+         email: accountEmail(credentials.username), password: credentials.password
+     });
+     if (error || !data.user) { accountNotice("Неверный логин или пароль."); return; }
+     await enterKotostAccount(data.user);
+ };
+
+ document.getElementById("accountLogout").onclick = async () => {
+     await db.auth.signOut();
+     currentUser = null;
+     accountProfile = null;
+     lobbyScreen.classList.add("hidden");
+     accountScreen.classList.remove("hidden");
+ };
+
+ async function restoreKotostSession() {
+     if (!db) { accountNotice("Supabase не подключён."); return; }
+     const { data } = await db.auth.getSession();
+     if (data.session?.user) await enterKotostAccount(data.session.user);
+ }
+ restoreKotostSession();
 
 // ==========================================
 // НАЗВАНИЯ ИГР
@@ -594,6 +707,7 @@ document.querySelectorAll(".color-choice").forEach(button => {
 });
 
 function saveProfile() {
+    if (!currentUser) { accountNotice("Сначала войди через Котость ID."); return false; }
     nickname = nicknameInput.value.trim();
     gender = genderInput.value;
 
@@ -606,6 +720,7 @@ function saveProfile() {
     localStorage.setItem("kplay_nickname", nickname);
     localStorage.setItem("kplay_gender", gender);
     localStorage.setItem("kplay_color", playerColor);
+    if (db && currentUser) db.from("profiles").update({ display_name: nickname, gender, player_color: playerColor }).eq("id", currentUser.id).then(({ error }) => { if (error) console.error(error); });
 
     document.getElementById("profileMessage").textContent =
         " ✓ Сохранено!";
@@ -674,9 +789,9 @@ async function loadRooms() {
     await cleanupExpiredRooms();
     const list = document.getElementById("roomsList");
 
-    if (!db) {
+    if (!db || !currentUser) {
         list.innerHTML =
-            '<p class="muted">Вставь Publishable key Supabase в код страницы.</p>';
+            '<p class="muted">Войди через Котость ID, чтобы видеть комнаты.</p>';
         return;
     }
 
