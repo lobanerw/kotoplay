@@ -879,6 +879,7 @@ document.getElementById("createRoom").onclick = async () => {
         const { data, error } = await db
             .from("game_rooms")
             .insert({
+                owner_id: currentUser.id,
                 nickname,
                 player_color: playerColor,
                 game,
@@ -893,6 +894,7 @@ document.getElementById("createRoom").onclick = async () => {
             message.textContent = " Ошибка: " + showDatabaseError(error);
             return;
         }
+        await db.from("game_room_members").insert({ room_id: data.id, user_id: currentUser.id, player_index: 0 });
         currentRoom = data;
         openGoodCountdownRoom(data.id, 0);
         return;
@@ -901,6 +903,7 @@ document.getElementById("createRoom").onclick = async () => {
     const { error } = await db
         .from("game_rooms")
         .insert({
+            owner_id: currentUser.id,
             nickname,
             player_color: playerColor,
             game,
@@ -914,6 +917,8 @@ document.getElementById("createRoom").onclick = async () => {
         return;
     }
 
+    const { data: createdRoom } = await db.from("game_rooms").select("id").eq("owner_id", currentUser.id).order("created_at", { ascending: false }).limit(1).maybeSingle();
+    if (createdRoom) await db.from("game_room_members").insert({ room_id: createdRoom.id, user_id: currentUser.id, player_index: 0 });
     message.textContent = " Комната создана!";
     await loadRooms();
 };
@@ -921,6 +926,8 @@ document.getElementById("createRoom").onclick = async () => {
 async function joinRoom(room) {
     if (!saveProfile()) return;
 
+    const { error: memberError } = await db.from("game_room_members").insert({ room_id: room.id, user_id: currentUser.id, player_index: 1 });
+    if (memberError) { alert("Не удалось присоединиться: " + showDatabaseError(memberError)); return; }
     const players = Array.isArray(room.players) ? [...room.players] : [];
     if (players.some(p => p.nickname === nickname)) {
         alert("Ты уже находишься в этой комнате.");
