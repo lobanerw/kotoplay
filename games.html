@@ -431,9 +431,21 @@ footer {
 </header>
 
 <main>
-    <section id="lobbyScreen">
+
+    <section id="accountScreen" class="panel">
+        <h2>🐾 Котость ID</h2>
+        <p class="muted">Единый аккаунт для KotoPlay и других проектов Котость.</p>
+        <label for="accountUsername">Логин</label>
+        <input id="accountUsername" maxlength="24" autocomplete="username" placeholder="Например, kotost_user">
+        <label for="accountPassword">Пароль</label>
+        <input id="accountPassword" type="password" autocomplete="current-password" placeholder="Не менее 8 символов">
+        <button id="accountLogin">Войти</button>
+        <button class="secondary" id="accountRegister">Регистрация</button>
+        <p id="accountMessage" class="muted" role="status"></p>
+    </section>
+    <section id="lobbyScreen" class="hidden">
         <h1>🎮 Мини онлайн игры</h1>
-        <p class="muted">Создавай комнаты, приглашай игроков и играй!</p>
+        <p class="muted">Создавай комнаты, приглашай игроков и играй!</p><div class="game-top"><span id="accountLabel" class="status online"></span><button class="secondary" id="accountLogout">Выйти</button></div>
 
         <div class="panel">
             <h2>👤 Твой профиль</h2>
@@ -534,10 +546,12 @@ footer {
 // SUPABASE
 // ==========================================
 
-const SUPABASE_URL = "https://wrziasmcufzmwjlnlnbs.supabase.co";
-const SUPABASE_KEY = "sb_publishable_vflNoh6aWpx0o90JzlDBLg_gxijRwS5";
+const SUPABASE_URL = "https://mrxxueoqdrqtbslrsbjw.supabase.co";
+const SUPABASE_KEY = "sb_publishable_1ECYtGs_MCGe4IirZqjgEQ_1Zpdg76P";
 
 let db = null;
+let currentUser = null;
+let accountProfile = null;
 
 if (
     window.supabase &&
@@ -548,6 +562,120 @@ if (
         SUPABASE_KEY
     );
 }
+
+
+ // ==========================================
+ // КОТОСТЬ ID
+ // ==========================================
+ const accountScreen = document.getElementById("accountScreen");
+ const lobbyScreen = document.getElementById("lobbyScreen");
+ const accountMessage = document.getElementById("accountMessage");
+ const accountEmail = username => username.trim().toLowerCase() + "@accounts.kotost.invalid";
+
+ function accountNotice(text) { accountMessage.textContent = text; }
+
+ function accountCredentials() {
+     const username = document.getElementById("accountUsername").value.trim();
+     const password = document.getElementById("accountPassword").value;
+     if (!/^[a-zA-Z0-9_]{3,24}$/.test(username)) {
+         accountNotice("Логин: 3–20 символов, латиница, цифры и _.");
+         return null;
+     }
+     if (password.length < 8 || password.length > 128) {
+         accountNotice("Пароль должен содержать от 8 до 128 символов.");
+         return null;
+     }
+     return { username: username.toLowerCase(), password };
+ }
+
+ async function kotostAuth(action, credentials) {
+     const response = await fetch(SUPABASE_URL + "/functions/v1/kotost-auth", {
+         method: "POST",
+         headers: { "Content-Type": "application/json", "apikey": SUPABASE_KEY },
+         body: JSON.stringify({ action, username: credentials.username, password: credentials.password })
+     });
+     const result = await response.json().catch(() => ({}));
+     if (!response.ok || result.error) throw new Error(result.error || "Ошибка Котость ID");
+     if (!result.access_token || !result.refresh_token) throw new Error("Котость ID не вернул сессию");
+     const { data, error } = await db.auth.setSession({
+         access_token: result.access_token,
+         refresh_token: result.refresh_token
+     });
+     if (error || !data.user) throw new Error(error?.message || "Не удалось сохранить вход");
+     return data.user;
+ }
+
+ async function enterKotostAccount(user) {
+     currentUser = user;
+     const username = String(user.user_metadata?.username || user.email?.split("@")[0] || "user").toLowerCase();
+     const { data, error } = await db.from("kotoplay_player_profiles")
+         .select("*").eq("user_id", user.id).maybeSingle();
+     if (error) { accountNotice("Ошибка загрузки профиля игры: " + error.message); return; }
+     if (data) {
+         accountProfile = data;
+     } else {
+         const { data: created, error: createError } = await db.from("kotoplay_player_profiles")
+             .insert({ user_id: user.id, nickname: username })
+             .select().single();
+         if (createError) { accountNotice("Ошибка создания профиля игры: " + createError.message); return; }
+         accountProfile = created;
+     }
+     nickname = accountProfile.nickname || username;
+     gender = accountProfile.gender || "Он";
+     playerColor = accountProfile.player_color || "#ff963f";
+     localStorage.setItem("kplay_nickname", nickname);
+     localStorage.setItem("kplay_gender", gender);
+     localStorage.setItem("kplay_color", playerColor);
+     nicknameInput.value = nickname;
+     genderInput.value = gender;
+     document.querySelectorAll(".color-choice").forEach(button => {
+         button.classList.toggle("selected", button.dataset.color === playerColor);
+     });
+     document.getElementById("accountLabel").textContent = "Котость ID: @" + username;
+     accountScreen.classList.add("hidden");
+     lobbyScreen.classList.remove("hidden");
+     accountNotice("");
+     await loadRooms();
+ }
+
+ document.getElementById("accountRegister").onclick = async () => {
+     const credentials = accountCredentials();
+     if (!credentials || !db) return;
+     accountNotice("Создаём аккаунт Котость ID...");
+     try {
+         const user = await kotostAuth("register", credentials);
+         await enterKotostAccount(user);
+     } catch (error) {
+         accountNotice("Ошибка регистрации: " + error.message);
+     }
+ };
+
+ document.getElementById("accountLogin").onclick = async () => {
+     const credentials = accountCredentials();
+     if (!credentials || !db) return;
+     accountNotice("Входим через Котость ID...");
+     try {
+         const user = await kotostAuth("login", credentials);
+         await enterKotostAccount(user);
+     } catch (error) {
+         accountNotice(error.message || "Неверный логин или пароль.");
+     }
+ };
+
+ document.getElementById("accountLogout").onclick = async () => {
+     await db.auth.signOut();
+     currentUser = null;
+     accountProfile = null;
+     lobbyScreen.classList.add("hidden");
+     accountScreen.classList.remove("hidden");
+ };
+
+ async function restoreKotostSession() {
+     if (!db) { accountNotice("Supabase не подключён."); return; }
+     const { data } = await db.auth.getSession();
+     if (data.session?.user) await enterKotostAccount(data.session.user);
+ }
+
 
 // ==========================================
 // НАЗВАНИЯ ИГР
@@ -594,6 +722,7 @@ document.querySelectorAll(".color-choice").forEach(button => {
 });
 
 function saveProfile() {
+    if (!currentUser) { accountNotice("Сначала войди через Котость ID."); return false; }
     nickname = nicknameInput.value.trim();
     gender = genderInput.value;
 
@@ -606,6 +735,7 @@ function saveProfile() {
     localStorage.setItem("kplay_nickname", nickname);
     localStorage.setItem("kplay_gender", gender);
     localStorage.setItem("kplay_color", playerColor);
+    if (db && currentUser) db.from("kotoplay_player_profiles").update({ nickname, gender, player_color: playerColor, updated_at: new Date().toISOString() }).eq("user_id", currentUser.id).then(({ error }) => { if (error) console.error(error); });
 
     document.getElementById("profileMessage").textContent =
         " ✓ Сохранено!";
@@ -674,9 +804,9 @@ async function loadRooms() {
     await cleanupExpiredRooms();
     const list = document.getElementById("roomsList");
 
-    if (!db) {
+    if (!db || !currentUser) {
         list.innerHTML =
-            '<p class="muted">Вставь Publishable key Supabase в код страницы.</p>';
+            '<p class="muted">Войди через Котость ID, чтобы видеть комнаты.</p>';
         return;
     }
 
@@ -764,6 +894,7 @@ document.getElementById("createRoom").onclick = async () => {
         const { data, error } = await db
             .from("game_rooms")
             .insert({
+                owner_id: currentUser.id,
                 nickname,
                 player_color: playerColor,
                 game,
@@ -778,6 +909,7 @@ document.getElementById("createRoom").onclick = async () => {
             message.textContent = " Ошибка: " + showDatabaseError(error);
             return;
         }
+        await db.from("game_room_members").insert({ room_id: data.id, user_id: currentUser.id, player_index: 0 });
         currentRoom = data;
         openGoodCountdownRoom(data.id, 0);
         return;
@@ -786,6 +918,7 @@ document.getElementById("createRoom").onclick = async () => {
     const { error } = await db
         .from("game_rooms")
         .insert({
+            owner_id: currentUser.id,
             nickname,
             player_color: playerColor,
             game,
@@ -799,6 +932,8 @@ document.getElementById("createRoom").onclick = async () => {
         return;
     }
 
+    const { data: createdRoom } = await db.from("game_rooms").select("id").eq("owner_id", currentUser.id).order("created_at", { ascending: false }).limit(1).maybeSingle();
+    if (createdRoom) await db.from("game_room_members").insert({ room_id: createdRoom.id, user_id: currentUser.id, player_index: 0 });
     message.textContent = " Комната создана!";
     await loadRooms();
 };
@@ -806,6 +941,8 @@ document.getElementById("createRoom").onclick = async () => {
 async function joinRoom(room) {
     if (!saveProfile()) return;
 
+    const { error: memberError } = await db.from("game_room_members").insert({ room_id: room.id, user_id: currentUser.id, player_index: 1 });
+    if (memberError) { alert("Не удалось присоединиться: " + showDatabaseError(memberError)); return; }
     const players = Array.isArray(room.players) ? [...room.players] : [];
     if (players.some(p => p.nickname === nickname)) {
         alert("Ты уже находишься в этой комнате.");
@@ -895,7 +1032,6 @@ if (db) {
 // ЭКРАНЫ
 // ==========================================
 
-const lobbyScreen = document.getElementById("lobbyScreen");
 const gameScreen = document.getElementById("gameScreen");
 const gameArea = document.getElementById("gameArea");
 
