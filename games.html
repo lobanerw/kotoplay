@@ -1322,10 +1322,10 @@ function showDatabaseError(error) {
              const { error: deleteError } = await db.from("kotoplay_post_comments")
                  .delete().eq("id", button.dataset.deleteComment).eq("user_id", currentUser.id);
              if (deleteError) { alert(showDatabaseError(deleteError)); return; }
-             await loadPostComments(postId);
              await loadFeed();
              const panel = document.getElementById("comments-" + postId);
              panel?.classList.remove("hidden");
+             await loadPostComments(postId);
          });
      });
  }
